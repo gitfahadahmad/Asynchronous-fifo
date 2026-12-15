@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 //2 flip flp synchronizer
 
 module synchronizer #(
