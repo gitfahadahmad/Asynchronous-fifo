@@ -55,8 +55,8 @@ always_comb begin
 end
 
 
-assign wrap_around = b_rptr_sync[PTR_WIDTH] ^ b_wptr[PTR_WIDTH];
-assign wfull = wrap_around & (b_wptr[PTR_WIDTH-1:0] == b_rptr_sync[PTR_WIDTH-1:0]);
+assign wrap_around = b_rptr_sync[PTR_WIDTH] ^ b_wptr_next[PTR_WIDTH];
+assign wfull = wrap_around & (b_wptr_next[PTR_WIDTH-1:0] == b_rptr_sync[PTR_WIDTH-1:0]);
 
 always_ff @( posedge wclk or negedge wrst_n ) begin 
     if(!wrst_n) begin

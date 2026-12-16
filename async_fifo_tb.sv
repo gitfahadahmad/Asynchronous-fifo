@@ -21,6 +21,7 @@ module tb_async_fifo;
     logic [DATA_WIDTH-1:0] exp_data;
 
     int err_cnt = 0;
+    int occ     = 0;
 
     //DUT instentiation
     asynchronous_fifo #( 
@@ -47,110 +48,132 @@ always #10 wclk = ~wclk;
 initial rclk = 1'b0;
 always #35 rclk = ~rclk;
 
-//Stimulus
+//scoreboard monitor
+always @(posedge wclk) begin
+        if (wrst_n && w_en && !full) begin
+            exp_q.push_back(data_in);
+            occ++;
+            if (occ > DEPTH) begin
+                $error("%0t: FIFO overflow, %0d words inside", $time, occ);
+                err_cnt++;
+            end
+        end
+    end
+
+always @(posedge rclk) begin
+        if (rrst_n && r_en && !empty) begin
+            occ--;
+            if (exp_q.size() == 0) begin
+                $error("%0t: Scoreboard underflow (empty queue on valid read)", $time);
+                err_cnt++;
+            end else begin
+                exp_data = exp_q.pop_front();
+                if (data_out !== exp_data) begin
+                    $error("%0t: Data mismatch! Expected 8'h%02h, got 8'h%02h",
+                           $time, exp_data, data_out);
+                    err_cnt++;
+                end else begin
+                    $display("%0t: PASS - data = 8'h%02h", $time, data_out);
+                end
+            end
+        end
+    end
+
+
+// Write Stimulus
 initial begin
-    wrst_n = 1'b0;
-    w_en = 1'b0;
-    data_in = '0;
+    wrst_n  <= 1'b0;
+    w_en    <= 1'b0;
+    data_in <= '0;
 
     repeat (6) @(posedge wclk);
     wrst_n = 1'b1;
-    @(posedge wclk);
+    //@(posedge wclk);
 
-    //Phase 1: write 12 random words (will exercise FIFO full condition for DEPTH = 8)
-    for (int i = 0; i < 12; i++ ) begin
-        @(posedge wclk);
-        if(!full) begin
-            w_en = 1'b1;
-            data_in = $urandom_range(0, 255);
-            exp_q.push_back(data_in);
-        end
-        else begin
-            w_en = 1'b0;
-        end
-    end 
+for (int i = 0; i < 12; i++) begin
+    
+    @(posedge wclk);
+    w_en    <= 1'b1;
+    data_in <= $urandom_range(0, 255);
+    
+end
 
     @(posedge wclk);
-    w_en = 1'b0;
+    w_en <= 1'b0;
 
     //wait for the reader to drain before the second burst
     #600;
 
     //Phase 2: Interleaved writes
     for (int i = 0; i < 20 ; i++ ) begin
+  
         @(posedge wclk);
-        if(!full && (i % 2 == 0)) begin
-            w_en = 1'b1;
-            data_in = $urandom_range(0, 255);
-            exp_q.push_back(data_in);
-        end
-        else begin
-            w_en = 1'b0;
-        end
+        w_en <= (i % 2 == 0);
+        data_in <= $urandom_range(0, 255);
+
     end
 
     @(posedge wclk);
-    w_en = 1'b0;
+    w_en <= 1'b0;
 
 end
 
-//Read Stimulus and data checker
-initial begin
-    rrst_n = 1'b0;
-    r_en = 1'b0;
 
-    repeat(8) @(posedge rclk);
-    rrst_n = 1'b1;
+// Read Stimulus and data checker
+initial begin
+    rrst_n <= 1'b0;
+    r_en   <= 1'b0;
+
+    repeat (8) @(posedge rclk);
+    rrst_n <= 1'b1;
     @(posedge rclk);
 
-    // check post reset empty state before first write reaches read domain
-    if(empty !== 1'b1 ) begin
+    // Check post-reset empty state before first write reaches read domain
+    if (empty !== 1'b1) begin
         $error("Time %0t: Expected empty = 1 after reset, got %b", $time, empty);
         err_cnt++;
     end
 
-    //wait until at least one word is in scoreboard and fifo is not empty
-    wait(exp_q.size() > 0 && !empty);
+// Let the FIFO fill and exercise the full condition
+        repeat (30) @(posedge rclk);
 
-    //read words and compare against scoreboard
-    for (int i = 0 ; i < 32 ; i++ ) begin
+// Let the FIFO fill and exercise the full condition
+        repeat (30) @(posedge rclk);
+
+        // Drive reads to drain the FIFO
+        for (int i = 0; i < 40; i++) begin
+            @(posedge rclk);
+            r_en <= 1'b1;
+        end
+
         @(posedge rclk);
-        if(!empty && exp_q.size() > 0) begin
-            r_en = 1'b1;
-            exp_data = exp_q.pop_front();
+        r_en <= 1'b0;
 
-            //with combinational data_out = fifo[b_rptr] check before pointer advances
-            #1; // why the delay of 1?
-            if(data_out !== exp_data) begin
-                $error("Time %0t: Data mismatch! Expected 8'h%02h, got 8'h%02h", $time, exp_data, data_out);
-                err_cnt++;
-            end
-            else begin
-                $display("Time %0t: PASS - data = 8'h%02h", $time , data_out);
-            end
-        end
-        else begin
-            r_en = 1'b0;
+        #200;
+        
+        if (empty !== 1'b1) begin
+            $error("Time %0t: Expected empty = 1 at end of test, got %b", $time, empty);
+            err_cnt++;
         end
 
-    end
+        if (exp_q.size() != 0) begin
+            $error("Time %0t: Scoreboard not empty at end of test (%0d words remaining)",
+                   $time, exp_q.size());
+            err_cnt++;
+        end
 
-    @(posedge rclk);
-    r_en = 1'b0;
-
-    #200;
-
-    if(err_cnt == 0)
+    if (err_cnt == 0)
         $display("TEST PASSED with 0 errors.");
-    else 
+    else
         $fatal(1, "TEST FAILED with %0d errors.", err_cnt);
-    
+
     $finish;
-    end
+end
+
 
     //waveform dump
     initial begin
-        $dumpfile("dump.vcd");
+        $dumpfile("dump1.vcd");
         $dumpvars(0, tb_async_fifo);
     end
 
